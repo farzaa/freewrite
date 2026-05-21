@@ -23,7 +23,8 @@ struct HumanEntry: Identifiable {
     var previewText: String
     var entryType: EntryType
     var videoFilename: String?
-
+    var isLocked: Bool
+    
     static func createNew() -> HumanEntry {
         let id = UUID()
         let now = Date()
@@ -41,7 +42,8 @@ struct HumanEntry: Identifiable {
             filename: "[\(id)]-[\(dateString)].md",
             previewText: "",
             entryType: .text,
-            videoFilename: nil
+            videoFilename: nil,
+            isLocked: false
         )
     }
 
@@ -64,7 +66,8 @@ struct HumanEntry: Identifiable {
             filename: "[\(id)]-[\(dateString)].md",
             previewText: "Video Entry",
             entryType: .video,
-            videoFilename: videoFilename
+            videoFilename: videoFilename,
+            isLocked: false
         )
     }
 }
@@ -87,6 +90,7 @@ struct ContentView: View {
     @State private var text: String = ""  // Remove initial welcome text since we'll handle it in createNewEntry
     
     @State private var isFullscreen = false
+    
     @State private var selectedFont: String = "Lato-Regular"
     @State private var currentRandomFont: String = ""
     @State private var timeRemaining: Int = 900  // Changed to 900 seconds (15 minutes)
@@ -102,10 +106,16 @@ struct ContentView: View {
     @State private var shouldShowGray = true // New state to control color
     @State private var lastClickTime: Date? = nil
     @State private var bottomNavOpacity: Double = 1.0
+    
     @State private var isHoveringBottomNav = false
     @State private var selectedEntryIndex: Int = 0
     @State private var scrollOffset: CGFloat = 0
     @State private var selectedEntryId: UUID? = nil
+    @State private var revealedEntryId: UUID? = nil
+    @State private var previousEntryId: UUID? = nil   // where to bounce back if the user cancels unlocking
+    @State private var passwordInput: String = ""     // what the user has typed into the lock screen
+    @State private var passwordError: Bool = false    // true after a wrong guess, to show the error text
+    @AppStorage("notePassword") private var notePassword: String = ""  // the single global password
     @State private var hoveredEntryId: UUID? = nil
     @State private var isHoveringChat = false  // Add this state variable
     @State private var showingChatMenu = false
@@ -123,6 +133,9 @@ struct ContentView: View {
     @State private var isHoveringCopyTranscript = false
     @State private var colorScheme: ColorScheme = .light // Add state for color scheme
     @State private var isHoveringThemeToggle = false // Add state for theme toggle hover
+    @State private var isHoveringLock = false              // hover state for the bottom-nav lock button
+    @State private var showingPasswordPopover = false      // is the set-password popover open
+    @State private var passwordDraft = ""                  // field contents while setting/changing the password
     @State private var didCopyPrompt: Bool = false // Add state for copy prompt feedback
     @State private var didCopyTranscript: Bool = false
     @State private var selectedVideoHasTranscript = false
@@ -289,7 +302,20 @@ struct ContentView: View {
         // Default to managed path for newly created entries.
         return managedVideoURL
     }
-
+    private func isLocked(_ filename: String) -> Bool {
+        let lockedNotes = UserDefaults.standard.stringArray(forKey: "lockedNotes") ?? []
+        return lockedNotes.contains(filename)
+    }
+    private func lockNote(_ filename: String) {
+        var lockedNotes = UserDefaults.standard.stringArray(forKey: "lockedNotes") ?? []
+        if lockedNotes.contains(filename){
+            lockedNotes.removeAll(where: { $0 == filename })
+        }
+        else{
+            lockedNotes.append(filename)
+        }
+        UserDefaults.standard.set(lockedNotes, forKey: "lockedNotes")
+    }
     private func hasVideoAsset(for filename: String) -> Bool {
         let managedVideoURL = getManagedVideoURL(for: filename)
         if fileManager.fileExists(atPath: managedVideoURL.path) {
@@ -575,6 +601,7 @@ struct ContentView: View {
 
                 // Read file contents for preview
                 do {
+                    let lockedStatus = isLocked(filename)
                     let content = try String(contentsOf: fileURL, encoding: .utf8)
                     let preview = content
                         .replacingOccurrences(of: "\n", with: " ")
@@ -593,7 +620,8 @@ struct ContentView: View {
                             filename: filename,
                             previewText: hasVideo ? videoPreviewText(for: videoFilename) : truncated,
                             entryType: hasVideo ? .video : .text,
-                            videoFilename: hasVideo ? videoFilename : nil
+                            videoFilename: hasVideo ? videoFilename : nil,
+                            isLocked: lockedStatus
                         ),
                         date: fileDate,
                         content: content  // Store the full content to check for welcome message
@@ -868,6 +896,13 @@ struct ContentView: View {
         let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
         let textHoverColor = colorScheme == .light ? Color.black : Color.white
         let isViewingVideoEntry = currentVideoURL != nil
+        // The note the sidebar currently has selected, looked up fresh from the entries array.
+        let selectedEntry = entries.first(where: { $0.id == selectedEntryId })
+        // Locked AND not yet unlocked this session. `revealedEntryId` resets implicitly when you
+        // switch notes because it's compared against the *current* selection's id.
+        let isCurrentEntryLocked = (selectedEntry?.isLocked ?? false) && revealedEntryId != selectedEntryId
+        // The selected note's persistent locked state (ignores session reveal) — drives the lock button icon.
+        let selectedEntryLocked = selectedEntry?.isLocked ?? false
         
         HStack(spacing: 0) {
             // Main content
@@ -875,8 +910,34 @@ struct ContentView: View {
                 Color(colorScheme == .light ? .white : .black)
                     .ignoresSafeArea()
 
+                // Locked notes get the password screen instead of any content. Checked FIRST so a
+                // locked note can never fall through to the editor or a leftover video player.
+                if isCurrentEntryLocked {
+                    VStack(spacing: 16) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 36))
+                            .foregroundColor(.secondary)
+                        Text("This entry is locked")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(colorScheme == .light ? .black : .white)
+                        SecureField("Password", text: $passwordInput)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                            .onSubmit { attemptUnlock() }   // pressing Return submits
+                        if passwordError {
+                            Text("Incorrect password")
+                                .font(.system(size: 12))
+                                .foregroundColor(.red)
+                        }
+                        HStack(spacing: 12) {
+                            Button("Cancel") { cancelUnlock() }
+                            Button("Unlock") { attemptUnlock() }
+                                .keyboardShortcut(.defaultAction)  // makes Return trigger Unlock too
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Show video player if a video entry is selected
-                if let videoURL = currentVideoURL {
+                } else if let videoURL = currentVideoURL {
                     VideoPlayerView(
                         videoURL: videoURL,
                         isPlaybackSuspended: isPreparingVideoRecording || showingVideoRecording
@@ -1460,6 +1521,55 @@ struct ContentView: View {
                             Text("•")
                                 .foregroundColor(.gray)
 
+                            // Lock / unlock the current note
+                            Button(action: {
+                                guard let id = selectedEntryId,
+                                      let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+                                // Can't lock anything until a global password exists — open the popover to set one.
+                                if notePassword.isEmpty {
+                                    passwordDraft = ""
+                                    showingPasswordPopover = true
+                                    return
+                                }
+                                // Toggle persistence (UserDefaults list) and the in-memory copy together.
+                                lockNote(entries[idx].filename)
+                                entries[idx].isLocked.toggle()
+                                // If we just locked the note we're looking at, keep it visible for THIS
+                                // session (don't yank it away mid-write); it'll require the password next time.
+                                if entries[idx].isLocked {
+                                    revealedEntryId = id
+                                }
+                            }) {
+                                Image(systemName: selectedEntryLocked ? "lock.fill" : "lock.open")
+                                    .foregroundColor(isHoveringLock ? textHoverColor : textColor)
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                isHoveringLock = hovering
+                                isHoveringBottomNav = hovering
+                                if hovering {
+                                    NSCursor.pointingHand.push()
+                                } else {
+                                    NSCursor.pop()
+                                }
+                            }
+                            .popover(isPresented: $showingPasswordPopover, arrowEdge: .top) {
+                                VStack(spacing: 10) {
+                                    Text(notePassword.isEmpty ? "Set a password" : "Change password")
+                                        .font(.system(size: 13, weight: .medium))
+                                    SecureField("Password", text: $passwordDraft)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 180)
+                                        .onSubmit { savePasswordDraft() }
+                                    Button("Save") { savePasswordDraft() }
+                                        .keyboardShortcut(.defaultAction)
+                                }
+                                .padding(16)
+                            }
+
+                            Text("•")
+                                .foregroundColor(.gray)
+
                             // Version history button
                             Button(action: {
                                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -1559,6 +1669,8 @@ struct ContentView: View {
                                             historyDebug("ROW TAP target missing id=\(entry.id.uuidString)")
                                             return
                                         }
+                                        previousEntryId = selectedEntryId  // remember the note we're leaving, so Cancel can return to it
+                                        revealedEntryId = nil              // leaving a note re-locks it: returning requires the password again
                                         selectedEntryId = targetEntry.id
                                         historyDebug("ROW TAP resolved target \(debugEntrySummary(targetEntry))")
                                         loadEntry(entry: targetEntry)
@@ -1650,9 +1762,16 @@ struct ContentView: View {
                                                 }
                                             }
                                             
-                                            Text(entry.date)
-                                                .font(.system(size: 12))
-                                                .foregroundColor(.secondary)
+                                            HStack(spacing: 4) {
+                                                if entry.isLocked {
+                                                    Image(systemName: "lock.fill")
+                                                        .font(.system(size: 10))
+                                                        .foregroundColor(.secondary)
+                                                }
+                                                Text(entry.date)
+                                                    .font(.system(size: 12))
+                                                    .foregroundColor(.secondary)
+                                            }
                                         }
                                     }
                                     .frame(maxWidth: .infinity)
@@ -1800,6 +1919,15 @@ struct ContentView: View {
     }
     
     private func loadEntry(entry: HumanEntry) {
+        // Gate: a locked note that hasn't been revealed this session must NOT load its
+        // contents into `text` (that's what would let it show on screen or be copy-pasted).
+        // We bail out here; the body draws a password screen instead based on the same condition.
+        if entry.isLocked && revealedEntryId != entry.id {
+            currentVideoURL = nil   // make sure a previously-open video isn't left playing behind the lock screen
+            passwordInput = ""      // start the lock screen with an empty field
+            passwordError = false   // and no stale "incorrect password" message
+            return                  // <-- the early return: the file is never read, `text` never changes
+        }
         if let videoFilename = resolvedVideoFilename(for: entry) {
             // Load video entry
             let videoURL = getVideoURL(for: videoFilename)
@@ -1837,6 +1965,45 @@ struct ContentView: View {
         }
     }
     
+    // Saves the global password from the popover. Ignores an empty draft so the password can't be cleared by accident.
+    private func savePasswordDraft() {
+        guard !passwordDraft.isEmpty else { return }
+        notePassword = passwordDraft
+        passwordDraft = ""
+        showingPasswordPopover = false
+    }
+
+    // Called when the user submits the lock screen (Return or the Unlock button).
+    private func attemptUnlock() {
+        // Compare the typed password to the saved one. Require a non-empty saved password so a
+        // note can't be "unlocked" with a blank guess if no password was ever set.
+        guard !notePassword.isEmpty, passwordInput == notePassword else {
+            passwordError = true   // wrong: show the error and clear the field for another try
+            passwordInput = ""
+            return
+        }
+        // Correct. Mark THIS note as revealed for the session, then re-run loadEntry. The gate
+        // condition (isLocked && revealedEntryId != id) is now false, so it loads normally.
+        passwordError = false
+        passwordInput = ""
+        revealedEntryId = selectedEntryId
+        if let entry = entries.first(where: { $0.id == selectedEntryId }) {
+            loadEntry(entry: entry)
+        }
+    }
+
+    // Called when the user backs out of the lock screen: return to the note they came from.
+    private func cancelUnlock() {
+        passwordInput = ""
+        passwordError = false
+        guard let previousId = previousEntryId,
+              let previousEntry = entries.first(where: { $0.id == previousId }) else {
+            return  // nowhere to bounce to (e.g. locked note was the very first thing shown)
+        }
+        selectedEntryId = previousId
+        loadEntry(entry: previousEntry)
+    }
+
     private func createNewEntry() {
         let newEntry = HumanEntry.createNew()
         entries.insert(newEntry, at: 0) // Add to the beginning
@@ -1923,7 +2090,8 @@ struct ContentView: View {
                 filename: replacementEntry.filename,
                 previewText: previewTextFromTranscript(transcript),
                 entryType: .video,
-                videoFilename: videoFilename
+                videoFilename: videoFilename,
+                isLocked: false
             )
         } else {
             let newEntry = HumanEntry.createVideoEntry()
@@ -1933,7 +2101,8 @@ struct ContentView: View {
                 filename: newEntry.filename,
                 previewText: previewTextFromTranscript(transcript),
                 entryType: .video,
-                videoFilename: newEntry.videoFilename
+                videoFilename: newEntry.videoFilename,
+                isLocked: false
             )
         }
 
