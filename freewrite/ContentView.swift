@@ -1404,11 +1404,14 @@ struct ContentView: View {
                                 Button(action: {
                                     isPrivacyBlurred.toggle()
                                 }) {
-                                    Text(isPrivacyBlurred ? "Blur is On" : "Blur is Off")
+                                    Image(systemName: isPrivacyBlurred ? "eye.slash" : "eye")
+                                        .font(.system(size: 14, weight: .medium))
                                         .foregroundColor(isHoveringPrivacyToggle ? textHoverColor : textColor)
+                                        .frame(width: 22, height: 18)
                                 }
                                 .buttonStyle(.plain)
                                 .help("Toggle privacy blur (Cmd+Shift+B)")
+                                .accessibilityLabel(isPrivacyBlurred ? "Disable privacy blur" : "Enable privacy blur")
                                 .onHover { hovering in
                                     isHoveringPrivacyToggle = hovering
                                     isHoveringBottomNav = hovering
