@@ -128,6 +128,9 @@ struct ContentView: View {
     @State private var selectedVideoHasTranscript = false
     @State private var backspaceDisabled = false // Add state for backspace toggle
     @State private var isHoveringBackspaceToggle = false // Add state for backspace toggle hover
+    @State private var isPrivacyBlurred = false
+    @State private var isHoveringPrivacyToggle = false
+    @State private var keyboardMonitor: Any? = nil
     @State private var showingVideoRecording = false // Add state for video recording view
     @State private var isHoveringVideoButton = false // Add state for video button hover
     @State private var currentVideoURL: URL? = nil // Add state for current video being viewed
@@ -861,6 +864,27 @@ struct ContentView: View {
         return colorScheme == .light ? Color.primary : Color.white
     }
 
+    private func installKeyboardMonitor() {
+        guard keyboardMonitor == nil else {
+            return
+        }
+
+        keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            if event.keyCode == 11 && flags.contains(.command) && flags.contains(.shift) {
+                isPrivacyBlurred.toggle()
+                return nil
+            }
+
+            if backspaceDisabled && (event.keyCode == 51 || event.keyCode == 117) {
+                return nil
+            }
+
+            return event
+        }
+    }
+
     
     var body: some View {
         let buttonBackground = colorScheme == .light ? Color.white : Color.black
@@ -889,7 +913,7 @@ struct ContentView: View {
                     TextEditor(text: $text)
                     .background(Color(colorScheme == .light ? .white : .black))
                     .font(.custom(selectedFont, size: fontSize))
-                    .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
+                    .foregroundColor(isPrivacyBlurred ? .clear : (colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9)))
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
                     .lineSpacing(lineHeight)
@@ -900,27 +924,30 @@ struct ContentView: View {
                     .colorScheme(colorScheme)
                     .onAppear {
                         placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
-                        // Removed findSubview code which was causing errors
-
-                        // Add keyboard monitor for backspace/delete keys
-                        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                            // Check if backspace is disabled and the key is delete/backspace
-                            if backspaceDisabled && (event.keyCode == 51 || event.keyCode == 117) {
-                                // Block the backspace/delete key
-                                return nil
-                            }
-                            return event
-                        }
+                        installKeyboardMonitor()
                     }
                     .overlay(
                         ZStack(alignment: .topLeading) {
-                            if text.isEmpty {
+                            if text.isEmpty && !isPrivacyBlurred {
                                 Text(placeholderText)
                                     .font(.custom(selectedFont, size: fontSize))
                                     .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
                                     .allowsHitTesting(false)
                                     .offset(x: 5, y: 40)
                             }
+
+                            if isPrivacyBlurred && !text.isEmpty {
+                                Text(text)
+                                    .font(.custom(selectedFont, size: fontSize))
+                                    .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
+                                    .lineSpacing(lineHeight)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .blur(radius: 7)
+                                    .allowsHitTesting(false)
+                                    .offset(x: 5, y: 40)
+                            }
+
                         }, alignment: .topLeading
                     )
                 }
@@ -1374,6 +1401,27 @@ struct ContentView: View {
                                 .foregroundColor(.gray)
 
                             if !isViewingVideoEntry {
+                                Button(action: {
+                                    isPrivacyBlurred.toggle()
+                                }) {
+                                    Text(isPrivacyBlurred ? "Blur is On" : "Blur is Off")
+                                        .foregroundColor(isHoveringPrivacyToggle ? textHoverColor : textColor)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Toggle privacy blur (Cmd+Shift+B)")
+                                .onHover { hovering in
+                                    isHoveringPrivacyToggle = hovering
+                                    isHoveringBottomNav = hovering
+                                    if hovering {
+                                        NSCursor.pointingHand.push()
+                                    } else {
+                                        NSCursor.pop()
+                                    }
+                                }
+
+                                Text("•")
+                                    .foregroundColor(.gray)
+
                                 // Backspace toggle button
                                 Button(action: {
                                     backspaceDisabled.toggle()
