@@ -1,0 +1,219 @@
+/* Bundle Lato so the family-default matches the mac/Windows apps even on a
+   Linux box that doesn't have Lato installed system-wide. */
+@font-face {
+  font-family: 'Lato';
+  src: url('fonts/Lato-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Lato';
+  src: url('fonts/Lato-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+
+/* Theme variables. Toggled by setting data-theme="dark|light" on <html>. */
+:root {
+  --bg: #ffffff;
+  --text: #333333;        /* dark gray, not pure black (easier on the eyes) */
+  --muted: #a0a0a0;
+  --hover: #000000;
+  --sidebar-bg: #f7f7f7;
+  --border: #e6e6e6;
+  --popup-bg: #ffffff;
+}
+:root[data-theme='dark'] {
+  --bg: #1e1e1e;
+  --text: #e6e6e6;        /* off-white, not pure white */
+  --muted: #777777;
+  --hover: #ffffff;
+  --sidebar-bg: #262626;
+  --border: #3a3a3a;
+  --popup-bg: #2b2b2b;
+}
+
+* { box-sizing: border-box; }
+
+/* Ensure the HTML `hidden` attribute always wins over the display rules below
+   (a class like .sidebar/.popup setting `display` would otherwise override the
+   user-agent [hidden] { display:none } rule). */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+/* Thin drag handle for the frameless window. */
+#drag-strip {
+  height: 22px;
+  width: 100%;
+  -webkit-app-region: drag;
+}
+
+.app {
+  position: relative;
+  height: calc(100% - 22px);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ------------------------------------------------------------------ */
+/* Editor                                                              */
+/* ------------------------------------------------------------------ */
+.editor-wrap {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+}
+
+.editor {
+  width: 100%;
+  max-width: 640px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: 'Lato', sans-serif;
+  font-size: 18px;
+  line-height: 1.6;
+  padding: 40px 16px 80px;
+}
+.editor::placeholder { color: var(--muted); }
+
+/* Small transient message near the bottom (clipboard fallback, etc.). */
+.notice {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--popup-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+}
+
+/* ------------------------------------------------------------------ */
+/* Toolbar                                                             */
+/* ------------------------------------------------------------------ */
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--muted);
+  transition: opacity 0.2s ease;
+}
+.toolbar .left, .toolbar .right { display: flex; align-items: center; gap: 8px; }
+
+.item { cursor: pointer; user-select: none; }
+.item:hover { color: var(--hover); }
+.item.active { color: var(--text); font-weight: 700; }
+.sep { color: var(--muted); opacity: 0.5; }
+
+/* While the timer runs, fade the toolbar out; reveal it on hover. */
+body.timer-running .toolbar { opacity: 0; }
+body.timer-running .toolbar:hover { opacity: 1; }
+
+/* ------------------------------------------------------------------ */
+/* Popups (font size + chat)                                          */
+/* ------------------------------------------------------------------ */
+.popup {
+  position: absolute;
+  bottom: 48px;
+  background: var(--popup-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  z-index: 10;
+  font-family: system-ui, sans-serif;
+}
+#font-size-popup { left: 20px; }
+#chat-popup { right: 20px; }
+
+.size-option, .chat-option {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 6px 16px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.size-option:hover, .chat-option:hover { background: var(--border); }
+.chat-divider { height: 1px; background: var(--border); margin: 2px 0; }
+
+/* ------------------------------------------------------------------ */
+/* Sidebar (history)                                                  */
+/* ------------------------------------------------------------------ */
+.sidebar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 300px;
+  height: 100%;
+  background: var(--sidebar-bg);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  font-family: system-ui, sans-serif;
+  z-index: 20;
+}
+.sidebar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+.close-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.close-btn:hover { color: var(--hover); }
+
+.entries-list { overflow-y: auto; flex: 1; }
+
+.entry {
+  position: relative;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.entry:hover { background: var(--border); }
+.entry.selected { background: var(--border); }
+.entry-date { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.entry-preview { font-size: 14px; color: var(--text); }
+.entry-delete {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0;
+}
+.entry:hover .entry-delete { opacity: 1; }
+.entry-delete:hover { color: #d64545; }
