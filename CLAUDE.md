@@ -69,13 +69,26 @@ freewrite/
 ├── freewrite.xcodeproj/          # Xcode project file
 ├── freewrite/
 │   ├── freewriteApp.swift        # App entry point
-│   ├── ContentView.swift         # Main view (1400+ lines)
+│   ├── ContentView.swift         # Main view (2200+ lines)
 │   ├── VideoRecordingView.swift  # Video recording interface
 │   ├── VideoPlayerView.swift     # Video playback interface
+│   ├── OllamaService.swift       # Local Ollama HTTP client (model list, multi-turn chat, pull)
+│   ├── OllamaPanelView.swift     # Offline AI chat side panel (chat bubbles, follow-ups, personas)
+│   ├── VoiceDictationService.swift # Mic-only speech-to-text for editor + chat follow-ups
+│   ├── WritingPreferences.swift  # Sanitize persisted font/size/timer values
+│   ├── EditorDictation.swift     # Combine editor snapshot + live speech transcript
+│   ├── SettingsView.swift        # Settings sheet: AI prompts + Ollama config (tabbed)
+│   ├── Prompts.swift             # Default AI prompts + Ollama persona presets
+│   ├── AppSettingsKeys.swift     # Shared UserDefaults keys/defaults
 │   └── freewrite.entitlements    # App permissions
+├── build.sh                       # CLI-only build (swiftc + codesign) when Xcode isn't installed
 ├── CLAUDE.md                     # This file
 └── AGENTS.md                     # Duplicate of this file
 ```
+
+**Xcode project note**: the target uses a `PBXFileSystemSynchronizedRootGroup` (Xcode 16+), so any
+`.swift` file dropped under `freewrite/freewrite/` is automatically included in the build — no
+manual `.pbxproj` editing needed when adding new source files.
 
 ## Data Model
 
@@ -323,6 +336,8 @@ Required entitlements in `freewrite.entitlements`:
 ```xml
 <key>com.apple.security.app-sandbox</key>
 <true/>
+<key>com.apple.security.network.client</key>
+<true/>
 <key>com.apple.security.files.user-selected.read-write</key>
 <true/>
 <key>com.apple.security.device.camera</key>
@@ -333,12 +348,15 @@ Required entitlements in `freewrite.entitlements`:
 <true/>
 ```
 
+`com.apple.security.network.client` is required for the Ollama integration — App Sandbox blocks
+all outgoing sockets, including `localhost`, without it.
+
 Privacy usage descriptions (in Xcode project build settings):
 
 ```
 INFOPLIST_KEY_NSCameraUsageDescription = "Freewrite needs camera access to record video entries."
-INFOPLIST_KEY_NSMicrophoneUsageDescription = "Freewrite needs microphone access to record audio with your video entries."
-INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Freewrite uses speech recognition to transcribe your video entries."
+INFOPLIST_KEY_NSMicrophoneUsageDescription = "Freewrite needs microphone access to record audio with your video entries and to dictate follow-up questions in AI chat."
+INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Freewrite uses speech recognition to transcribe video entries and to dictate follow-up questions in AI chat."
 ```
 
 ## Technical Nuances & Implementation Details
@@ -777,6 +795,204 @@ if let encodedText = fullText.addingPercentEncoding(withAllowedCharacters: .urlQ
 - If too long, shows "Copy Prompt" button instead
 - Copies to clipboard for manual paste
 
+**Prompts are user-editable**: `aiChatPrompt`/`claudePrompt` are no longer hardcoded constants.
+`ContentView` computes `effectiveChatGPTPrompt` / `effectiveClaudePrompt` / `effectiveOllamaPrompt`
+from `@AppStorage` values (`AppSettingsKeys.customChatGPTPrompt` etc.) that fall back to
+`PromptLibrary.defaultChatGPTPrompt` / `.defaultClaudePrompt` / `.defaultOllamaPrompt`
+(`Prompts.swift`) when empty. Edited via the Settings sheet (see below).
+
+### AI Chat: Offline (Ollama)
+
+Alongside ChatGPT/Claude (which open a browser tab with a URL-encoded prompt), the Chat popover
+has an **"Ollama (Offline)"** option that talks to a local Ollama server over HTTP — no browser,
+no account, no data leaving the machine. Unlike the ChatGPT/Claude paths, it isn't gated by the
+6000-char URL-length check (there's no URL involved), only by the same "guide text" / "write ≥350
+chars first" gating that governs whether chat is offered at all.
+
+It's a real **multi-turn conversation**, not a single one-shot Q&A: after the initial reflection,
+the user can type follow-up questions and the model replies with the full conversation as context.
+
+**`OllamaService.swift`** (`@MainActor final class OllamaService: ObservableObject`):
+- `@Published var messages: [OllamaChatMessage]` — the full transcript (`OllamaChatMessage` has
+  `role: .user | .assistant` and `content: String`), rendered as chat bubbles by the panel
+- `fetchModels(endpoint:)` — `GET {endpoint}/api/tags`, populates `availableModels: [String]`
+- `startConversation(endpoint:model:initialPrompt:)` — resets `messages` to a single user turn,
+  then streams the assistant's reply
+- `sendFollowUp(endpoint:model:text:)` — appends a user turn to the existing `messages`, then
+  streams the assistant's reply
+- Both funnel into `streamAssistantReply(endpoint:model:)` (private): `POST {endpoint}/api/chat`
+  with `stream: true` and the **entire message history** as `messages: [{role, content}]` — Ollama's
+  `/api/chat` is stateless per-request, so the client resends the whole transcript each turn. Reads
+  `URLSession.bytes(for:).lines`, decodes each line as `{"message":{"role":"assistant","content":"..."},"done":false}`,
+  appending `content` fragments onto the in-progress assistant message in `messages` as they arrive
+  (true token-by-token streaming). On failure, removes the empty assistant placeholder it had
+  appended so a failed turn doesn't leave a dangling empty bubble.
+- `resetConversation()` / `cancel()` — clear/cancel respectively
+- URL building (`apiURL(endpoint:path:)`) trims a trailing `/` and uses `URL.appendingPathComponent`
+  rather than `URLComponents` — **do not** build the request URL via
+  `URLComponents.path = ...; components.url`, since `URLComponents.url` returns `nil` whenever the
+  resulting path doesn't start with `/` and there's a host component (RFC 3986); this was a real
+  bug caught during development (endpoint "http://localhost:11434" produced a nil URL).
+
+**`OllamaPanelView.swift`**: side panel matching the History sidebar's visual language (fixed
+width, header/divider/scroll-body/footer), inserted into `ContentView`'s outer `HStack` alongside
+the History sidebar, gated on `showingOllamaPanel`. Mutually exclusive with the History sidebar
+(opening one closes the other).
+- Body renders `service.messages` as chat bubbles (`bubble(for:)`) — user turns right-aligned/
+  accent-tinted, assistant turns left-aligned/gray, auto-scrolling to the bottom
+  (`ScrollViewReader` + `.onChange(of: service.messages)`) as new content streams in.
+- Message content is rendered through `markdownText(_:)`, which tries
+  `AttributedString(markdown:options: .init(interpretedSyntax: .full))` and falls back to plain
+  `Text` if parsing fails — so headings/bold/lists/links in a response render properly instead of
+  showing raw `**`/`#` characters.
+- Header has a model picker (persisted via `AppSettingsKeys.ollamaModel`), refresh button, and (once
+  a conversation has started) a "New Chat" button that calls `resetConversation()` + restarts.
+- Footer has an "Ask a follow-up..." `TextField` (multi-line, `axis: .vertical`) + send button
+  wired to `sendFollowUp`, plus Stop (while streaming)/Copy/Insert acting on the **last assistant
+  message** (`lastAssistantMessage`), not the whole transcript.
+- Switching the model picker mid-conversation calls `restart()` (reset + start fresh) rather than
+  continuing the old transcript with a different model.
+
+`ContentView.startOllamaChat()` builds the initial prompt (`effectiveOllamaPrompt + "\n\n" +
+currentChatSourceText()`) and opens the panel; the panel's own `onAppear` fetches models and
+kicks off the first generation.
+
+### Settings (SettingsView.swift)
+
+Gear-icon button in the bottom-right utility bar opens a `.sheet` with a `TabView` (two tabs):
+- **Ollama** tab: endpoint field (`AppSettingsKeys.ollamaEndpoint`, default
+  `http://localhost:11434`), "Test Connection" (calls `OllamaService.fetchModels`), default-model
+  picker
+- **Prompts** tab: a segmented control switches between ChatGPT/Claude/Ollama, each editing its
+  `AppSettingsKeys.customXPrompt` value in one large `TextEditor` with "Reset to Default" (clears
+  the stored override so `PromptLibrary`'s default takes over again)
+
+### Sidebar Search & Writing Streak
+
+The History sidebar (`ContentView.swift`) is `280pt` wide (was `200pt`, widened to fit the search
+field and streak badge comfortably) and has:
+- A **search field** (`sidebarSearchQuery` state) filtering `entries` via
+  `matchesSearch(_:query:)` — matches on `previewText`, `date`, and (for a non-empty query) the
+  full entry content read from disk, or the video transcript for video entries. Filtered list is
+  `filteredSidebarEntries`; not indexed/cached, matching the app's existing "just read the file"
+  style in `loadExistingEntries()` — fine at personal-journal entry counts.
+- A **streak badge** (`writingStreak` computed property, "🔥 N") next to the "History" header —
+  counts consecutive days backward from today (or from yesterday if today has no entry yet, so an
+  in-progress day doesn't zero the streak) using each entry's parsed filename timestamp.
+- A **pin/favorite star** per row (`pinnedEntryIDs: Set<String>`, persisted to `UserDefaults` key
+  `"pinnedEntryIDs"` as an array of UUID strings — not file-based, since entry files themselves
+  aren't touched). `filteredSidebarEntries` does a **stable** sort (`Array.sorted` is
+  stability-guaranteed since Swift 5) that bubbles pinned entries to the top while preserving the
+  existing date-desc order within each group. `togglePin(_:)` toggles membership + persists;
+  `deleteEntry` also removes the id from the set so it doesn't leak.
+
+### Word Count
+
+`currentWordCount` (computed from `text`, whitespace-split) is shown in the bottom-right utility
+bar just before the timer, only when viewing a text entry (hidden for video entries where there's
+no text editor).
+
+### Font Controls (Dropdowns)
+
+The font-size and font-family controls in the bottom-left nav are `Menu`s (`.menuStyle(.borderlessButton)`),
+not a row of always-visible buttons — replaced to save horizontal space. Font-size menu lists
+`fontSizes` with a checkmark on the current value; font-family menu has Lato/Arial/System/Serif/Random,
+same actions as before. `currentFontDisplayName` maps `selectedFont` back to a friendly label for
+the menu's own title (falls back to `currentRandomFont` when a random font is active).
+
+### Export Formats
+
+The sidebar's per-entry export icon is a `Menu` (was a single PDF-export button): "Export as PDF"
+(unchanged, `exportEntryAsPDF`), "Export as Markdown", and "Export as Text" — the latter two both
+go through `exportEntryAsPlainFile(entry:fileExtension:contentType:)`, which just writes the
+entry's raw stored content (already Markdown) under the chosen extension/UTType.
+
+### Ollama Model Pull
+
+`OllamaPanelView`'s empty-models state (`OllamaService.availableModels.isEmpty`) offers an inline
+pull instead of only telling the user to run a terminal command: a text field for the model name +
+"Pull" button, calling `OllamaService.pullModel(endpoint:name:)`. That method streams
+`POST {endpoint}/api/pull` (`{"name":..., "stream": true}`), decoding each line as
+`{"status":"...", "completed":N, "total":M}` / `{"error":"..."}` chunks into `@Published var
+pullStatus` / `pullProgress` (`Double?`, `completed/total`) / `pullError`, and calls
+`fetchModels(endpoint:)` again on success so the newly pulled model shows up in the picker
+immediately. `cancelPull()` cancels the in-flight pull `Task`.
+
+### Ollama Chat Persistence
+
+Each entry's Ollama conversation is saved to its own JSON file at
+`~/Documents/Freewrite/Chats/[entry-base].json` (same `[UUID]-[timestamp]` base as the entry's
+`.md`/video-directory naming — see `chatHistoryURL(for:)`), containing the full
+`[OllamaChatMessage]` transcript (`OllamaChatMessage` is `Codable`). `ContentView.startOllamaChat()`
+loads any existing history and calls `ollamaService.restoreConversation(_:)` *before* showing the
+panel; `OllamaPanelView.refreshModels()` detects a non-empty `service.messages` on first appearance
+and marks itself started without regenerating. Saving happens on
+`.onChange(of: ollamaService.isStreaming)` transitioning to `false` (i.e., once each turn finishes
+streaming) rather than on every token, to avoid excessive disk I/O. `deleteEntry` also deletes the
+matching chat JSON file.
+
+**Race avoided**: `OllamaPanelView`'s model picker auto-selects a default model on first load,
+which would normally fire `.onChange(of: selectedModel) { restart() }` and wipe a just-restored
+conversation. A `suppressModelChangeRestart` flag set right before that programmatic assignment
+(and consumed by the very next `onChange` firing) distinguishes "we picked this" from "the user
+picked this" so only an explicit user-initiated model switch mid-conversation triggers a restart.
+
+### Voice Dictation for Follow-ups
+
+`VoiceDictationService.swift` is a small, self-contained `SFSpeechRecognizer` +
+`AVAudioEngine`-based dictation service — deliberately separate from `VideoRecordingView`'s speech
+transcription, which is tied to an `AVCaptureSession`/camera. This one taps the default microphone
+input directly (`audioEngine.inputNode.installTap`), feeds buffers into a
+`SFSpeechAudioBufferRecognitionRequest`, and publishes live partial results as `transcript`. The mic
+button in `OllamaPanelView`'s footer toggles it; while recording, `transcript` is mirrored live into
+`followUpText` (`.onChange(of: dictation.transcript)`) so the user sees it fill in as they talk, and
+can still edit before sending. No new entitlements needed — `com.apple.security.device.audio-input`
+and `com.apple.security.personal-information.speech-recognition` already exist for video recording.
+
+### Ollama Persona Presets
+
+`OllamaPersona` (`Prompts.swift`): `.defaultTone` (`promptOverride == nil`, meaning "use whatever
+prompt Settings has configured"), `.therapist`, `.devilsAdvocate`, `.hypeFriend` — each with its own
+full prompt text. A `Menu` next to the model picker in `OllamaPanelView` lets the user swap tone
+mid-session without opening Settings; `effectivePrompt` composes
+`(selectedPersona.promptOverride ?? basePrompt) + "\n\n" + sourceText`, and switching persona calls
+`restart()` (a persona change only makes sense as a fresh conversation, not applied retroactively).
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Cmd+N | New entry |
+| Cmd+, | Settings |
+| Ctrl+Cmd+F | Fullscreen |
+| Cmd+Shift+H | History sidebar |
+| Cmd+Shift+T | Start / pause timer |
+| Cmd+Shift+D | Light / dark theme |
+| Cmd+Shift+B | Backspace lock |
+| Cmd+Shift+M | Dictate into the current text entry |
+| Cmd+Shift+O | Open Ollama chat (gated by `canOfferOllamaChat()`) |
+
+Cmd+Shift+O and Cmd+Shift+T are hidden buttons on the root view. The others are attached to the
+matching bottom-nav controls. Cmd+Shift+O is still gated by the same "guide text" / "write ≥350
+chars first" checks the Chat popover uses.
+
+### Editor Dictation
+
+`VoiceDictationService` (already used for Ollama follow-ups) can also fill the main `TextEditor`.
+A mic button in the bottom nav (text entries only) snapshots `text` when recording starts, then
+applies `EditorDictation.combining(base:transcript:)` as partial results arrive so spoken words
+replace themselves without eating already-typed text. Dictation stops when the user creates a new
+entry, opens the video recorder, or switches to a video entry.
+
+### Writing Preference Persistence
+
+Font family, font size, backspace lock, and the *configured* timer length (`preferredTimerSeconds`)
+are stored in `UserDefaults` via `AppSettingsKeys`. The live countdown is still `@State` so a
+running timer does not write disk every second. On launch, `timeRemaining` is restored from
+`preferredTimerSeconds`. Double-clicking the timer still resets both to 15:00. Scroll-wheel
+adjustments update both the live timer and the persisted preferred length. Invalid stored values
+are sanitized by `WritingPreferences`.
+
 ### PDF Export Implementation
 
 ```swift
@@ -907,9 +1123,10 @@ Generated at save time and stored in the per-entry video directory; sidebar load
 
 Stored in `UserDefaults`:
 - `colorScheme`: "light" or "dark"
+- `selectedFont`, `fontSize`, `backspaceDisabled`, `preferredTimerSeconds` (`AppSettingsKeys`)
 
-Other settings are session-only (not persisted):
-- Font size, font family, timer duration, backspace state
+Session-only:
+- Live `timeRemaining` countdown (restored from `preferredTimerSeconds` on launch)
 
 ## Future Development Notes
 
