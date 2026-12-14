@@ -954,19 +954,25 @@ struct ContentView: View {
                             return event
                         }
                     }
-                    .overlay(
-                        ZStack(alignment: .topLeading) {
-                            if text.isEmpty {
-                                Text(placeholderText)
-                                    .font(.custom(selectedFont, size: fontSize))
-                                    .foregroundColor(theme.placeholder)
-                                    .allowsHitTesting(false)
-                                    .offset(x: 5, y: EditorInsets.top)
-                            }
-                        }, alignment: .topLeading
-                    )
                     // Keep a comfortable margin on both sides, even in narrow windows
                     .padding(.horizontal, 40)
+
+                    // Placeholder ("Begin writing"), laid out from the window's top edge
+                    // exactly like the editor's text so it lines up with the cursor.
+                    if text.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(placeholderText)
+                                .font(.custom(selectedFont, size: fontSize))
+                                .foregroundColor(theme.placeholder)
+                                .padding(.leading, 5)
+                                .padding(.top, EditorInsets.top)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: 650, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 40)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                    }
 
                     // Soft fades at the top/bottom edges + invisible window drag strip
                     EditorEdgeFades(background: theme.background)
