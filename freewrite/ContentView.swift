@@ -87,7 +87,13 @@ struct ContentView: View {
     @State private var text: String = ""  // Remove initial welcome text since we'll handle it in createNewEntry
     
     @State private var isFullscreen = false
-    @State private var selectedFont: String = "Lato-Regular"
+    @AppStorage("selectedFontName") private var selectedFont: String = "Lato-Regular"
+    @AppStorage("favoriteFontFamilies") private var favoriteFontsRaw: String = FontLibrary.encodeFavorites(FontLibrary.defaultFavorites)
+    @State private var showingFontPicker = false
+    @State private var fontFamilies: [String] = []
+    @State private var focusMode = false
+    @State private var isHoveringFocus = false
+    @State private var mainContentWidth: CGFloat = 1100
     @State private var currentRandomFont: String = ""
     @State private var timeRemaining: Int = 900  // Changed to 900 seconds (15 minutes)
     @State private var timerIsRunning = false
@@ -121,7 +127,9 @@ struct ContentView: View {
     @State private var isHoveringHistoryPath = false
     @State private var isHoveringHistoryArrow = false
     @State private var isHoveringCopyTranscript = false
-    @State private var colorScheme: ColorScheme = .light // Add state for color scheme
+    @State private var theme: AppTheme = .light
+    @State private var showingThemePicker = false
+    private var colorScheme: ColorScheme { theme.colorScheme }
     @State private var isHoveringThemeToggle = false // Add state for theme toggle hover
     @State private var didCopyPrompt: Bool = false // Add state for copy prompt feedback
     @State private var didCopyTranscript: Bool = false
@@ -228,8 +236,7 @@ struct ContentView: View {
     // Initialize with saved theme preference if available
     init() {
         // Load saved color scheme preference
-        let savedScheme = UserDefaults.standard.string(forKey: "colorScheme") ?? "light"
-        _colorScheme = State(initialValue: savedScheme == "dark" ? .dark : .light)
+        _theme = State(initialValue: AppTheme.load())
     }
     
     // Modify getDocumentsDirectory to use cached value
@@ -836,9 +843,9 @@ struct ContentView: View {
     
     var timerColor: Color {
         if timerIsRunning {
-            return isHoveringTimer ? (colorScheme == .light ? .black : .white) : .gray.opacity(0.8)
+            return isHoveringTimer ? theme.navHover : theme.navText.opacity(0.8)
         } else {
-            return isHoveringTimer ? (colorScheme == .light ? .black : .white) : (colorScheme == .light ? .gray : .gray.opacity(0.8))
+            return isHoveringTimer ? theme.navHover : theme.navText
         }
     }
     
@@ -848,6 +855,29 @@ struct ContentView: View {
         return (fontSize * 1.5) - defaultLineHeight
     }
     
+    var favoriteFonts: [String] {
+        FontLibrary.decodeFavorites(favoriteFontsRaw)
+    }
+
+    var selectedFontFamily: String {
+        FontLibrary.familyName(forFontName: selectedFont)
+    }
+
+    /// Very narrow windows also drop the Fullscreen button so the bar fits.
+    var isNarrowWindow: Bool {
+        mainContentWidth < 680
+    }
+
+    private func toggleFavoriteFont(_ family: String) {
+        var favorites = favoriteFonts
+        if let index = favorites.firstIndex(of: family) {
+            favorites.remove(at: index)
+        } else {
+            favorites.append(family)
+        }
+        favoriteFontsRaw = FontLibrary.encodeFavorites(favorites)
+    }
+
     var fontSizeButtonTitle: String {
         return "\(Int(fontSize))px"
     }
@@ -864,15 +894,14 @@ struct ContentView: View {
     
     var body: some View {
         let buttonBackground = colorScheme == .light ? Color.white : Color.black
-        let navHeight: CGFloat = 68
-        let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
-        let textHoverColor = colorScheme == .light ? Color.black : Color.white
+        let textColor = theme.navText
+        let textHoverColor = theme.navHover
         let isViewingVideoEntry = currentVideoURL != nil
         
         HStack(spacing: 0) {
             // Main content
             ZStack {
-                Color(colorScheme == .light ? .white : .black)
+                theme.background
                     .ignoresSafeArea()
 
                 // Show video player if a video entry is selected
@@ -887,16 +916,22 @@ struct ContentView: View {
                 } else {
                     // Show text editor for text entries
                     TextEditor(text: $text)
-                    .background(Color(colorScheme == .light ? .white : .black))
+                    .background(theme.background)
                     .font(.custom(selectedFont, size: fontSize))
-                    .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
+                    .foregroundColor(theme.text)
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
                     .lineSpacing(lineHeight)
+                    .background(
+                        TextEditorInsetConfigurator(
+                            top: EditorInsets.top,
+                            bottom: EditorInsets.bottom
+                        )
+                    )
                     .frame(maxWidth: 650)
-                    .padding(.top, 40)
-                    .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
-                    .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
+                    // Text scrolls all the way to the window edges (under the fades)
+                    .ignoresSafeArea()
+                    .id("\(selectedFont)-\(fontSize)-\(theme.rawValue)")
                     .colorScheme(colorScheme)
                     .onAppear {
                         placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
@@ -909,20 +944,38 @@ struct ContentView: View {
                                 // Block the backspace/delete key
                                 return nil
                             }
+                            // Esc leaves focus mode
+                            if focusMode && event.keyCode == 53 {
+                                focusMode = false
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    bottomNavOpacity = 1.0
+                                }
+                            }
                             return event
                         }
                     }
-                    .overlay(
-                        ZStack(alignment: .topLeading) {
-                            if text.isEmpty {
-                                Text(placeholderText)
-                                    .font(.custom(selectedFont, size: fontSize))
-                                    .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
-                                    .allowsHitTesting(false)
-                                    .offset(x: 5, y: 40)
-                            }
-                        }, alignment: .topLeading
-                    )
+                    // Keep a comfortable margin on both sides, even in narrow windows
+                    .padding(.horizontal, 40)
+
+                    // Placeholder ("Begin writing"), laid out from the window's top edge
+                    // exactly like the editor's text so it lines up with the cursor.
+                    if text.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(placeholderText)
+                                .font(.custom(selectedFont, size: fontSize))
+                                .foregroundColor(theme.placeholder)
+                                .padding(.leading, 5)
+                                .padding(.top, EditorInsets.top)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: 650, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 40)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                    }
+
+                    // Soft fades at the top/bottom edges + invisible window drag strip
+                    EditorEdgeFades(background: theme.background)
                 }
                     
                 
@@ -980,14 +1033,25 @@ struct ContentView: View {
                                 Text("•")
                                     .foregroundColor(.gray)
                                 
-                                Button("Lato") {
-                                    selectedFont = "Lato-Regular"
-                                    currentRandomFont = ""
+                                Button(action: {
+                                    fontFamilies = FontLibrary.allFamilies()
+                                    showingFontPicker = true
+                                }) {
+                                    HStack(spacing: 3) {
+                                        Text(selectedFontFamily)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 9, weight: .semibold))
+                                    }
+                                    .frame(maxWidth: 170, alignment: .leading)
+                                    .fixedSize()
                                 }
                                 .buttonStyle(.plain)
-                                .foregroundColor(hoveredFont == "Lato" ? textHoverColor : textColor)
+                                .foregroundColor(hoveredFont == "__picker__" || showingFontPicker ? textHoverColor : textColor)
+                                .help("Choose a font")
                                 .onHover { hovering in
-                                    hoveredFont = hovering ? "Lato" : nil
+                                    hoveredFont = hovering ? "__picker__" : nil
                                     isHoveringBottomNav = hovering
                                     if hovering {
                                         NSCursor.pointingHand.push()
@@ -995,84 +1059,20 @@ struct ContentView: View {
                                         NSCursor.pop()
                                     }
                                 }
-                                
-                                Text("•")
-                                    .foregroundColor(.gray)
-                                
-                                Button("Arial") {
-                                    selectedFont = "Arial"
-                                    currentRandomFont = ""
+                                .popover(isPresented: $showingFontPicker, arrowEdge: .top) {
+                                    FontPickerView(
+                                        families: fontFamilies,
+                                        selectedFamily: selectedFontFamily,
+                                        favorites: favoriteFonts,
+                                        onSelect: { family in
+                                            selectedFont = FontLibrary.fontName(forFamily: family)
+                                        },
+                                        onToggleFavorite: { family in
+                                            toggleFavoriteFont(family)
+                                        }
+                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .foregroundColor(hoveredFont == "Arial" ? textHoverColor : textColor)
-                                .onHover { hovering in
-                                    hoveredFont = hovering ? "Arial" : nil
-                                    isHoveringBottomNav = hovering
-                                    if hovering {
-                                        NSCursor.pointingHand.push()
-                                    } else {
-                                        NSCursor.pop()
-                                    }
-                                }
-                                
-                                Text("•")
-                                    .foregroundColor(.gray)
-                                
-                                Button("System") {
-                                    selectedFont = ".AppleSystemUIFont"
-                                    currentRandomFont = ""
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundColor(hoveredFont == "System" ? textHoverColor : textColor)
-                                .onHover { hovering in
-                                    hoveredFont = hovering ? "System" : nil
-                                    isHoveringBottomNav = hovering
-                                    if hovering {
-                                        NSCursor.pointingHand.push()
-                                    } else {
-                                        NSCursor.pop()
-                                    }
-                                }
-                                
-                                Text("•")
-                                    .foregroundColor(.gray)
-                                
-                                Button("Serif") {
-                                    selectedFont = "Times New Roman"
-                                    currentRandomFont = ""
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundColor(hoveredFont == "Serif" ? textHoverColor : textColor)
-                                .onHover { hovering in
-                                    hoveredFont = hovering ? "Serif" : nil
-                                    isHoveringBottomNav = hovering
-                                    if hovering {
-                                        NSCursor.pointingHand.push()
-                                    } else {
-                                        NSCursor.pop()
-                                    }
-                                }
-                                
-                                Text("•")
-                                    .foregroundColor(.gray)
-                                
-                                Button(randomButtonTitle) {
-                                    if let randomFont = availableFonts.randomElement() {
-                                        selectedFont = randomFont
-                                        currentRandomFont = randomFont
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundColor(hoveredFont == "Random" ? textHoverColor : textColor)
-                                .onHover { hovering in
-                                    hoveredFont = hovering ? "Random" : nil
-                                    isHoveringBottomNav = hovering
-                                    if hovering {
-                                        NSCursor.pointingHand.push()
-                                    } else {
-                                        NSCursor.pop()
-                                    }
-                                }
+
                             }
                             .padding(8)
                             .cornerRadius(6)
@@ -1130,26 +1130,22 @@ struct ContentView: View {
                             Text("•")
                                 .foregroundColor(.gray)
 
-                            // Video camera button
-                            Button(action: {
-                                guard !isPreparingVideoRecording else { return }
-                                startVideoRecordingPreflight()
-                            }) {
-                                Group {
-                                    if isPreparingVideoRecording {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                            .tint(isHoveringVideoButton ? textHoverColor : textColor)
-                                    } else {
-                                        Image(systemName: "video.fill")
-                                            .foregroundColor(isHoveringVideoButton ? textHoverColor : textColor)
+                            // Focus toggle: hides the interface without starting the timer
+                            Button(focusMode ? "Exit Focus" : "Focus") {
+                                focusMode.toggle()
+                                if focusMode {
+                                    showingSidebar = false
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        bottomNavOpacity = 1.0
                                     }
                                 }
-                                .frame(width: 14, height: 14)
                             }
                             .buttonStyle(.plain)
+                            .foregroundColor(isHoveringFocus ? textHoverColor : textColor)
+                            .help(focusMode ? "Show everything again (Esc)" : "Hide everything except your writing")
                             .onHover { hovering in
-                                isHoveringVideoButton = hovering
+                                isHoveringFocus = hovering
                                 isHoveringBottomNav = hovering
                                 if hovering {
                                     NSCursor.pointingHand.push()
@@ -1157,233 +1153,20 @@ struct ContentView: View {
                                     NSCursor.pop()
                                 }
                             }
-                            .popover(
-                                isPresented: $showingVideoPermissionPopover,
-                                attachmentAnchor: .point(UnitPoint(x: 0.5, y: 0.0)),
-                                arrowEdge: .top
-                            ) {
-                                VStack(spacing: 0) {
-                                    if let fallbackMessage = videoPermissionPopoverFallbackMessage {
-                                        Text(fallbackMessage)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(popoverTextColor)
-                                            .lineLimit(nil)
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                }
-
-                                    ForEach(videoPermissionPopoverItems) { item in
-                                        if item.id != videoPermissionPopoverItems.first?.id || videoPermissionPopoverFallbackMessage != nil {
-                                            Divider()
-                                        }
-
-                                        Button(action: {
-                                            showingVideoPermissionPopover = false
-                                            openVideoPermissionSettings(item.settingsPane)
-                                        }) {
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                Text(item.message)
-                                                    .font(.system(size: 14))
-                                                    .lineLimit(nil)
-                                                    .multilineTextAlignment(.leading)
-                                                    .fixedSize(horizontal: false, vertical: true)
-
-                                                Text(item.buttonLabel)
-                                                    .font(.system(size: 12))
-                                                    .opacity(0.85)
-                                            }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(popoverTextColor)
-                                        .onHover { hovering in
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
-                                    }
-                                }
-                                .frame(minWidth: 300, idealWidth: 320, maxWidth: 360)
-                                .background(colorScheme == .light ? Color.white : Color.black)
-                            }
 
                             Text("•")
                                 .foregroundColor(.gray)
 
-                            Button("Chat") {
-                                showingChatMenu = true
-                                // Ensure didCopyPrompt is reset when opening the menu
-                                didCopyPrompt = false
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(isHoveringChat ? textHoverColor : textColor)
-                            .onHover { hovering in
-                                isHoveringChat = hovering
-                                isHoveringBottomNav = hovering
-                                if hovering {
-                                    NSCursor.pointingHand.push()
-                                } else {
-                                    NSCursor.pop()
-                                }
-                            }
-                            .popover(isPresented: $showingChatMenu, attachmentAnchor: .point(UnitPoint(x: 0.5, y: 0)), arrowEdge: .top) {
-                                VStack(spacing: 0) { // Wrap everything in a VStack for consistent styling and onChange
-                                    let isVideoEntry = currentVideoURL != nil
-                                    let chatSourceText = currentChatSourceText()
-                                    
-                                    // Calculate potential URL lengths
-                                    let gptFullText = aiChatPrompt + "\n\n" + chatSourceText
-                                    let claudeFullText = claudePrompt + "\n\n" + chatSourceText
-                                    let encodedGptText = gptFullText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                                    let encodedClaudeText = claudeFullText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                                    
-                                    let gptUrlLength = "https://chat.openai.com/?m=".count + encodedGptText.count
-                                    let claudeUrlLength = "https://claude.ai/new?q=".count + encodedClaudeText.count
-                                    let isUrlTooLong = gptUrlLength > 6000 || claudeUrlLength > 6000
-                                    
-                                    if isUrlTooLong {
-                                        // View for long text (URL too long)
-                                        Text("Hey, your entry is quite long. You'll need to manually copy the prompt by clicking 'Copy Prompt' below and then paste it into AI of your choice (ex. ChatGPT). The prompt includes your entry as well. So just copy paste and go! See what the AI says.")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(popoverTextColor)
-                                            .lineLimit(nil)
-                                            .multilineTextAlignment(.leading)
-                                            .frame(width: 200, alignment: .leading)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                        
-                                        Divider()
-                                        
-                                        Button(action: {
-                                            copyPromptToClipboard()
-                                            didCopyPrompt = true
-                                        }) {
-                                            Text(didCopyPrompt ? "Copied!" : "Copy Prompt")
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(popoverTextColor)
-                                        .onHover { hovering in
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
-                                        
-                                    } else if !isVideoEntry && text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("hi. my name is farza.") {
-                                        Text("Yo. Sorry, you can't chat with the guide lol. Please write your own entry.")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(popoverTextColor)
-                                            .frame(width: 250)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                    } else if !isVideoEntry && text.count < 350 {
-                                        Text("Please free write for at minimum 5 minutes first. Then click this. Trust.")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(popoverTextColor)
-                                            .frame(width: 250)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                    } else {
-                                        // View for normal text length
-                                        Button(action: {
-                                            showingChatMenu = false
-                                            openChatGPT()
-                                        }) {
-                                            Text("ChatGPT")
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(popoverTextColor)
-                                        .onHover { hovering in
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
-                                        
-                                        Divider()
-                                        
-                                        Button(action: {
-                                            showingChatMenu = false
-                                            openClaude()
-                                        }) {
-                                            Text("Claude")
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(popoverTextColor)
-                                        .onHover { hovering in
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
-                                        
-                                        Divider()
-                                        
-                                        Button(action: {
-                                            // Don't dismiss menu, just copy and update state
-                                            copyPromptToClipboard()
-                                            didCopyPrompt = true
-                                        }) {
-                                            Text(didCopyPrompt ? "Copied!" : "Copy Prompt")
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 8)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .foregroundColor(popoverTextColor)
-                                        .onHover { hovering in
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
+                            if !isNarrowWindow {
+                                Button(isFullscreen ? "Minimize" : "Fullscreen") {
+                                    if let window = NSApplication.shared.windows.first {
+                                        window.toggleFullScreen(nil)
                                     }
-                                }
-                                .frame(minWidth: 120, maxWidth: 250) // Allow width to adjust
-                                .background(popoverBackgroundColor)
-                                .cornerRadius(8)
-                                .shadow(color: Color.black.opacity(0.1), radius: 4, y: 2)
-                                // Reset copied state when popover dismisses
-                                .onChange(of: showingChatMenu) { newValue in
-                                    if !newValue {
-                                        didCopyPrompt = false
-                                    }
-                                }
-                            }
-                            
-                            Text("•")
-                                .foregroundColor(.gray)
-
-                            if !isViewingVideoEntry {
-                                // Backspace toggle button
-                                Button(action: {
-                                    backspaceDisabled.toggle()
-                                }) {
-                                    Text(backspaceDisabled ? "Backspace is Off" : "Backspace is On")
-                                        .foregroundColor(isHoveringBackspaceToggle ? textHoverColor : textColor)
                                 }
                                 .buttonStyle(.plain)
+                                .foregroundColor(isHoveringFullscreen ? textHoverColor : textColor)
                                 .onHover { hovering in
-                                    isHoveringBackspaceToggle = hovering
+                                    isHoveringFullscreen = hovering
                                     isHoveringBottomNav = hovering
                                     if hovering {
                                         NSCursor.pointingHand.push()
@@ -1391,30 +1174,10 @@ struct ContentView: View {
                                         NSCursor.pop()
                                     }
                                 }
-
+                            
                                 Text("•")
                                     .foregroundColor(.gray)
                             }
-
-                            Button(isFullscreen ? "Minimize" : "Fullscreen") {
-                                if let window = NSApplication.shared.windows.first {
-                                    window.toggleFullScreen(nil)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundColor(isHoveringFullscreen ? textHoverColor : textColor)
-                            .onHover { hovering in
-                                isHoveringFullscreen = hovering
-                                isHoveringBottomNav = hovering
-                                if hovering {
-                                    NSCursor.pointingHand.push()
-                                } else {
-                                    NSCursor.pop()
-                                }
-                            }
-                            
-                            Text("•")
-                                .foregroundColor(.gray)
                             
                             Button(action: {
                                 createNewEntry()
@@ -1439,14 +1202,19 @@ struct ContentView: View {
                             
                             // Theme toggle button
                             Button(action: {
-                                colorScheme = colorScheme == .light ? .dark : .light
-                                // Save preference
-                                UserDefaults.standard.set(colorScheme == .light ? "light" : "dark", forKey: "colorScheme")
+                                showingThemePicker = true
                             }) {
                                 Image(systemName: colorScheme == .light ? "moon.fill" : "sun.max.fill")
-                                    .foregroundColor(isHoveringThemeToggle ? textHoverColor : textColor)
+                                    .foregroundColor(isHoveringThemeToggle || showingThemePicker ? textHoverColor : textColor)
                             }
                             .buttonStyle(.plain)
+                            .help("Choose a color theme")
+                            .popover(isPresented: $showingThemePicker, arrowEdge: .top) {
+                                ThemePickerView(selected: theme) { newTheme in
+                                    theme = newTheme
+                                    newTheme.save()
+                                }
+                            }
                             .onHover { hovering in
                                 isHoveringThemeToggle = hovering
                                 isHoveringBottomNav = hovering
@@ -1487,7 +1255,20 @@ struct ContentView: View {
                         }
                     }
                     .padding()
-                    .background(Color(colorScheme == .light ? .white : .black))
+                    .background(
+                        // Fade into the page instead of a solid bar
+                        LinearGradient(
+                            stops: [
+                                .init(color: theme.background.opacity(0), location: 0),
+                                .init(color: theme.background.opacity(0.85), location: 0.45),
+                                .init(color: theme.background, location: 0.7)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .padding(.top, -30)
+                        .ignoresSafeArea()
+                    )
                     .opacity(bottomNavOpacity)
                     .onHover { hovering in
                         isHoveringBottomNav = hovering
@@ -1495,7 +1276,7 @@ struct ContentView: View {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 bottomNavOpacity = 1.0
                             }
-                        } else if timerIsRunning {
+                        } else if timerIsRunning || focusMode {
                             withAnimation(.easeIn(duration: 1.0)) {
                                 bottomNavOpacity = 0.0
                             }
@@ -1503,6 +1284,15 @@ struct ContentView: View {
                     }
                 }
             }
+            .background(
+                GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { mainContentWidth = geometry.size.width }
+                        .onChange(of: geometry.size.width) { _, newWidth in
+                            mainContentWidth = newWidth
+                        }
+                }
+            )
             
             // Right sidebar
             if showingSidebar {
@@ -1611,8 +1401,7 @@ struct ContentView: View {
                                                             Image(systemName: "arrow.down.circle")
                                                                 .font(.system(size: 11))
                                                                 .foregroundColor(hoveredExportId == entry.id ? 
-                                                                    (colorScheme == .light ? .black : .white) : 
-                                                                    (colorScheme == .light ? .gray : .gray.opacity(0.8)))
+                                                                    theme.navHover : theme.navText)
                                                         }
                                                         .buttonStyle(.plain)
                                                         .help("Export entry as PDF")
@@ -1684,7 +1473,7 @@ struct ContentView: View {
                     .scrollIndicators(.never)
                 }
                 .frame(width: 200)
-                .background(Color(colorScheme == .light ? .white : NSColor.black))
+                .background(theme.background)
             }
         }
         .overlay {
@@ -1704,7 +1493,7 @@ struct ContentView: View {
                 .zIndex(10)
             }
         }
-        .frame(minWidth: 1100, minHeight: 600)
+        .frame(minWidth: 550, minHeight: 600)
         .animation(.easeInOut(duration: 0.2), value: showingSidebar)
         .preferredColorScheme(colorScheme)
         .onAppear {
@@ -1729,7 +1518,7 @@ struct ContentView: View {
                 timeRemaining -= 1
             } else if timeRemaining == 0 {
                 timerIsRunning = false
-                if !isHoveringBottomNav {
+                if !isHoveringBottomNav && !focusMode {
                     withAnimation(.easeOut(duration: 1.0)) {
                         bottomNavOpacity = 1.0
                     }

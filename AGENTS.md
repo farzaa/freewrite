@@ -72,6 +72,9 @@ freewrite/
 │   ├── ContentView.swift         # Main view (1400+ lines)
 │   ├── VideoRecordingView.swift  # Video recording interface
 │   ├── VideoPlayerView.swift     # Video playback interface
+│   ├── FontPickerView.swift      # Installed-font dropdown + favorites
+│   ├── AppTheme.swift            # Color themes + theme dropdown
+│   ├── EditorChrome.swift        # Editor insets, edge fades, window drag strip
 │   └── freewrite.entitlements    # App permissions
 ├── CLAUDE.md                     # This file
 └── AGENTS.md                     # Duplicate of this file
@@ -229,18 +232,18 @@ struct VideoPlayerView: View {
 
 ### Left Side (Font Controls)
 - **Font Size**: Cycles through [16, 18, 20, 22, 24, 26]px
-- **Font Selection**: Lato, Arial, System, Serif, Random
+- **Font Picker**: Dropdown (`FontPickerView.swift`) listing every installed font family, with search; starred fonts (no limit) are pinned to a Favorites section at the top
+- Selected font (`selectedFontName`) and favorites (`favoriteFontFamilies`) persist in UserDefaults
 - Hover changes cursor to pointing hand
 - **Video Mode Left Slot**: Replaced by `Copy Transcript` when viewing a video entry
 
 ### Right Side (Utilities)
 - **Timer**: Shows time remaining, click to start/stop, double-click to reset
-- **Video Camera (🎥)**: Opens immersive video recording overlay
-- **Chat**: Opens AI chat menu (ChatGPT/Claude integration)
-- **Backspace Toggle**: Enable/disable backspace key
-- **Fullscreen**: Toggle fullscreen mode
+- **Focus**: Hides the bottom nav and sidebar like a running timer, without starting the timer; hover the bottom edge to bring the nav back, click `Exit Focus` or press Esc to leave
+- **Fullscreen**: Toggle fullscreen mode (hidden when the window is narrower than ~680px)
+- The video record, Chat and Backspace buttons were removed from the nav in this fork (their code paths remain but are unreachable from the UI)
 - **New Entry**: Creates new text entry
-- **Theme Toggle**: 🌙/☀️ for dark/light mode
+- **Theme Picker**: 🌙/☀️ opens a dropdown of themes (`AppTheme.swift`): Light, Light Gray, Sepia, Dark Gray, Black. Each theme defines background, text, placeholder and nav colors; saved under `appTheme` (the legacy `colorScheme` key is still written for app-level light/dark)
 - **History**: 🕐 Shows/hides sidebar
 
 ## Video Recording Flow
@@ -864,6 +867,12 @@ let fileURL = documentsDirectory.appendingPathComponent(filename)
 ```
 
 ## Build Configuration
+
+Window minimum size: 550×600 (`.frame(minWidth: 550, minHeight: 600)` in ContentView). The text editor always keeps 40px horizontal padding so narrow windows still have side margins.
+
+**Editor edges** (`EditorChrome.swift`): the TextEditor ignores the safe area so text scrolls to the very top/bottom of the window. `TextEditorInsetConfigurator` finds the editor's NSScrollView and sets `contentInsets` (top 68, bottom 110) so text starts below the title bar and the caret stays above the bottom bar while typing. `EditorEdgeFades` draws theme-colored gradients at the top and bottom edges plus an invisible `WindowDragArea` strip (uses `performDrag`) so the window can still be dragged from the top. The bottom nav uses a gradient background instead of a solid bar.
+
+**CI build**: `.github/workflows/build-mac-app.yml` builds an ad-hoc-signed Freewrite.app on a GitHub macOS runner on every push and publishes the zip to the Releases page.
 
 **Scheme**: freewrite
 **Configuration**: Debug or Release

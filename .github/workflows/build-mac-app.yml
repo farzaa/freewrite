@@ -1,0 +1,69 @@
+# Builds Freewrite.app on a GitHub-hosted Mac and publishes it as a
+# downloadable zip on the repository's Releases page.
+name: Build Mac App
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      # No Apple Developer account is needed: the app is signed "ad-hoc"
+      # (CODE_SIGN_IDENTITY=-), which is enough to run it on your own Mac.
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project freewrite.xcodeproj \
+            -target freewrite \
+            -configuration Release \
+            SYMROOT="$PWD/build" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package
+        id: package
+        run: |
+          APP_PATH=$(find build/Release -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Built: $APP_PATH"
+          codesign --verify --deep --verbose=2 "$APP_PATH"
+          ZIP_NAME="Freewrite-build-${{ github.run_number }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_NAME"
+          echo "zip=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build (Actions tab)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Freewrite-build-${{ github.run_number }}
+          path: ${{ steps.package.outputs.zip }}
+
+      - name: Publish to Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          gh release create "build-${{ github.run_number }}" \
+            "${{ steps.package.outputs.zip }}" \
+            --target "${{ github.sha }}" \
+            --title "Freewrite build ${{ github.run_number }} (${{ github.ref_name }} @ ${SHORT_SHA})" \
+            --notes "Automatic build from branch \`${{ github.ref_name }}\`, commit ${SHORT_SHA}. Download the .zip below, unzip it, and move Freewrite to your Applications folder." \
+            --latest
