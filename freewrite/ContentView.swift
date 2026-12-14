@@ -127,7 +127,9 @@ struct ContentView: View {
     @State private var isHoveringHistoryPath = false
     @State private var isHoveringHistoryArrow = false
     @State private var isHoveringCopyTranscript = false
-    @State private var colorScheme: ColorScheme = .light // Add state for color scheme
+    @State private var theme: AppTheme = .light
+    @State private var showingThemePicker = false
+    private var colorScheme: ColorScheme { theme.colorScheme }
     @State private var isHoveringThemeToggle = false // Add state for theme toggle hover
     @State private var didCopyPrompt: Bool = false // Add state for copy prompt feedback
     @State private var didCopyTranscript: Bool = false
@@ -234,8 +236,7 @@ struct ContentView: View {
     // Initialize with saved theme preference if available
     init() {
         // Load saved color scheme preference
-        let savedScheme = UserDefaults.standard.string(forKey: "colorScheme") ?? "light"
-        _colorScheme = State(initialValue: savedScheme == "dark" ? .dark : .light)
+        _theme = State(initialValue: AppTheme.load())
     }
     
     // Modify getDocumentsDirectory to use cached value
@@ -842,9 +843,9 @@ struct ContentView: View {
     
     var timerColor: Color {
         if timerIsRunning {
-            return isHoveringTimer ? (colorScheme == .light ? .black : .white) : .gray.opacity(0.8)
+            return isHoveringTimer ? theme.navHover : theme.navText.opacity(0.8)
         } else {
-            return isHoveringTimer ? (colorScheme == .light ? .black : .white) : (colorScheme == .light ? .gray : .gray.opacity(0.8))
+            return isHoveringTimer ? theme.navHover : theme.navText
         }
     }
     
@@ -862,11 +863,6 @@ struct ContentView: View {
         FontLibrary.familyName(forFontName: selectedFont)
     }
 
-    /// Below this width there isn't room for the favorite font buttons.
-    var showFavoriteFonts: Bool {
-        mainContentWidth >= 900
-    }
-
     /// Very narrow windows also drop the Fullscreen button so the bar fits.
     var isNarrowWindow: Bool {
         mainContentWidth < 680
@@ -876,7 +872,7 @@ struct ContentView: View {
         var favorites = favoriteFonts
         if let index = favorites.firstIndex(of: family) {
             favorites.remove(at: index)
-        } else if favorites.count < FontLibrary.maxFavorites {
+        } else {
             favorites.append(family)
         }
         favoriteFontsRaw = FontLibrary.encodeFavorites(favorites)
@@ -899,14 +895,14 @@ struct ContentView: View {
     var body: some View {
         let buttonBackground = colorScheme == .light ? Color.white : Color.black
         let navHeight: CGFloat = 68
-        let textColor = colorScheme == .light ? Color.gray : Color.gray.opacity(0.8)
-        let textHoverColor = colorScheme == .light ? Color.black : Color.white
+        let textColor = theme.navText
+        let textHoverColor = theme.navHover
         let isViewingVideoEntry = currentVideoURL != nil
         
         HStack(spacing: 0) {
             // Main content
             ZStack {
-                Color(colorScheme == .light ? .white : .black)
+                theme.background
                     .ignoresSafeArea()
 
                 // Show video player if a video entry is selected
@@ -921,15 +917,15 @@ struct ContentView: View {
                 } else {
                     // Show text editor for text entries
                     TextEditor(text: $text)
-                    .background(Color(colorScheme == .light ? .white : .black))
+                    .background(theme.background)
                     .font(.custom(selectedFont, size: fontSize))
-                    .foregroundColor(colorScheme == .light ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.9, green: 0.9, blue: 0.9))
+                    .foregroundColor(theme.text)
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
                     .lineSpacing(lineHeight)
                     .frame(maxWidth: 650)
                     .padding(.top, 40)
-                    .id("\(selectedFont)-\(fontSize)-\(colorScheme)")
+                    .id("\(selectedFont)-\(fontSize)-\(theme.rawValue)")
                     .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
                     .colorScheme(colorScheme)
                     .onAppear {
@@ -958,12 +954,14 @@ struct ContentView: View {
                             if text.isEmpty {
                                 Text(placeholderText)
                                     .font(.custom(selectedFont, size: fontSize))
-                                    .foregroundColor(colorScheme == .light ? .gray.opacity(0.5) : .gray.opacity(0.6))
+                                    .foregroundColor(theme.placeholder)
                                     .allowsHitTesting(false)
                                     .offset(x: 5, y: 40)
                             }
                         }, alignment: .topLeading
                     )
+                    // Keep a comfortable margin on both sides, even in narrow windows
+                    .padding(.horizontal, 40)
                 }
                     
                 
@@ -1061,29 +1059,6 @@ struct ContentView: View {
                                     )
                                 }
 
-                                if showFavoriteFonts {
-                                    ForEach(favoriteFonts, id: \.self) { family in
-                                        Text("•")
-                                            .foregroundColor(.gray)
-
-                                        Button(family) {
-                                            selectedFont = FontLibrary.fontName(forFamily: family)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .lineLimit(1)
-                                        .fixedSize()
-                                        .foregroundColor(hoveredFont == family || selectedFontFamily == family ? textHoverColor : textColor)
-                                        .onHover { hovering in
-                                            hoveredFont = hovering ? family : nil
-                                            isHoveringBottomNav = hovering
-                                            if hovering {
-                                                NSCursor.pointingHand.push()
-                                            } else {
-                                                NSCursor.pop()
-                                            }
-                                        }
-                                    }
-                                }
                             }
                             .padding(8)
                             .cornerRadius(6)
@@ -1213,14 +1188,19 @@ struct ContentView: View {
                             
                             // Theme toggle button
                             Button(action: {
-                                colorScheme = colorScheme == .light ? .dark : .light
-                                // Save preference
-                                UserDefaults.standard.set(colorScheme == .light ? "light" : "dark", forKey: "colorScheme")
+                                showingThemePicker = true
                             }) {
                                 Image(systemName: colorScheme == .light ? "moon.fill" : "sun.max.fill")
-                                    .foregroundColor(isHoveringThemeToggle ? textHoverColor : textColor)
+                                    .foregroundColor(isHoveringThemeToggle || showingThemePicker ? textHoverColor : textColor)
                             }
                             .buttonStyle(.plain)
+                            .help("Choose a color theme")
+                            .popover(isPresented: $showingThemePicker, arrowEdge: .top) {
+                                ThemePickerView(selected: theme) { newTheme in
+                                    theme = newTheme
+                                    newTheme.save()
+                                }
+                            }
                             .onHover { hovering in
                                 isHoveringThemeToggle = hovering
                                 isHoveringBottomNav = hovering
@@ -1261,7 +1241,7 @@ struct ContentView: View {
                         }
                     }
                     .padding()
-                    .background(Color(colorScheme == .light ? .white : .black))
+                    .background(theme.background)
                     .opacity(bottomNavOpacity)
                     .onHover { hovering in
                         isHoveringBottomNav = hovering
@@ -1394,8 +1374,7 @@ struct ContentView: View {
                                                             Image(systemName: "arrow.down.circle")
                                                                 .font(.system(size: 11))
                                                                 .foregroundColor(hoveredExportId == entry.id ? 
-                                                                    (colorScheme == .light ? .black : .white) : 
-                                                                    (colorScheme == .light ? .gray : .gray.opacity(0.8)))
+                                                                    theme.navHover : theme.navText)
                                                         }
                                                         .buttonStyle(.plain)
                                                         .help("Export entry as PDF")
@@ -1467,7 +1446,7 @@ struct ContentView: View {
                     .scrollIndicators(.never)
                 }
                 .frame(width: 200)
-                .background(Color(colorScheme == .light ? .white : NSColor.black))
+                .background(theme.background)
             }
         }
         .overlay {

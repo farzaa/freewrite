@@ -2,16 +2,15 @@
 //  FontPickerView.swift
 //  freewrite
 //
-//  Dropdown font picker listing every font family installed on the Mac,
-//  with the ability to star up to 4 favorites that appear in the bottom bar.
+//  Dropdown font picker listing every font family installed on the Mac.
+//  Starred (favorite) fonts are pinned to the top of the list.
 //
 
 import SwiftUI
 import AppKit
 
 enum FontLibrary {
-    static let maxFavorites = 4
-    static let defaultFavorites = ["Lato", "Arial", "Times New Roman"]
+    static let defaultFavorites: [String] = []
 
     /// All user-visible font families installed on this Mac, alphabetically.
     static func allFamilies() -> [String] {
@@ -57,10 +56,23 @@ struct FontPickerView: View {
     @State private var searchText = ""
     @State private var hoveredFamily: String? = nil
 
-    private var filteredFamilies: [String] {
+    private func matchesSearch(_ family: String) -> Bool {
         let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return families }
-        return families.filter { $0.localizedCaseInsensitiveContains(query) }
+        return query.isEmpty || family.localizedCaseInsensitiveContains(query)
+    }
+
+    /// Starred fonts that are installed, sorted alphabetically.
+    private var favoriteFamilies: [String] {
+        let installed = Set(families)
+        return favorites
+            .filter { installed.contains($0) && matchesSearch($0) }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Everything else.
+    private var otherFamilies: [String] {
+        let favoriteSet = Set(favorites)
+        return families.filter { !favoriteSet.contains($0) && matchesSearch($0) }
     }
 
     var body: some View {
@@ -71,7 +83,7 @@ struct FontPickerView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 6)
 
-            Text("Click a font to use it. Star up to \(FontLibrary.maxFavorites) favorites for the bottom bar (\(favorites.count)/\(FontLibrary.maxFavorites)).")
+            Text("Click a font to use it. Star a font to pin it to the top.")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -82,11 +94,21 @@ struct FontPickerView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(filteredFamilies, id: \.self) { family in
+                    if !favoriteFamilies.isEmpty {
+                        sectionHeader("Favorites")
+                        ForEach(favoriteFamilies, id: \.self) { family in
+                            row(for: family)
+                        }
+                        Divider()
+                            .padding(.vertical, 4)
+                        sectionHeader("All Fonts")
+                    }
+
+                    ForEach(otherFamilies, id: \.self) { family in
                         row(for: family)
                     }
 
-                    if filteredFamilies.isEmpty {
+                    if favoriteFamilies.isEmpty && otherFamilies.isEmpty {
                         Text("No fonts match \"\(searchText)\"")
                             .font(.system(size: 13))
                             .foregroundColor(.secondary)
@@ -99,10 +121,18 @@ struct FontPickerView: View {
         .frame(width: 300)
     }
 
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+    }
+
     @ViewBuilder
     private func row(for family: String) -> some View {
         let isFavorite = favorites.contains(family)
-        let canToggleFavorite = isFavorite || favorites.count < FontLibrary.maxFavorites
 
         HStack(spacing: 8) {
             Button(action: { onSelect(family) }) {
@@ -127,11 +157,7 @@ struct FontPickerView: View {
                     .foregroundColor(isFavorite ? .orange : .secondary)
             }
             .buttonStyle(.plain)
-            .disabled(!canToggleFavorite)
-            .opacity(canToggleFavorite ? 1 : 0.3)
-            .help(isFavorite
-                  ? "Remove from favorites"
-                  : (canToggleFavorite ? "Add to favorites" : "You already have \(FontLibrary.maxFavorites) favorites"))
+            .help(isFavorite ? "Unpin from the top" : "Pin to the top")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)

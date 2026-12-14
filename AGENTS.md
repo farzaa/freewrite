@@ -73,6 +73,7 @@ freewrite/
 │   ├── VideoRecordingView.swift  # Video recording interface
 │   ├── VideoPlayerView.swift     # Video playback interface
 │   ├── FontPickerView.swift      # Installed-font dropdown + favorites
+│   ├── AppTheme.swift            # Color themes + theme dropdown
 │   └── freewrite.entitlements    # App permissions
 ├── CLAUDE.md                     # This file
 └── AGENTS.md                     # Duplicate of this file
@@ -230,8 +231,7 @@ struct VideoPlayerView: View {
 
 ### Left Side (Font Controls)
 - **Font Size**: Cycles through [16, 18, 20, 22, 24, 26]px
-- **Font Picker**: Dropdown (`FontPickerView.swift`) listing every installed font family, with search; star up to 4 favorites
-- **Favorite Fonts**: Up to 4 starred families shown as quick buttons (hidden when the window is narrower than ~900px)
+- **Font Picker**: Dropdown (`FontPickerView.swift`) listing every installed font family, with search; starred fonts (no limit) are pinned to a Favorites section at the top
 - Selected font (`selectedFontName`) and favorites (`favoriteFontFamilies`) persist in UserDefaults
 - Hover changes cursor to pointing hand
 - **Video Mode Left Slot**: Replaced by `Copy Transcript` when viewing a video entry
@@ -242,7 +242,7 @@ struct VideoPlayerView: View {
 - **Fullscreen**: Toggle fullscreen mode (hidden when the window is narrower than ~680px)
 - The video record, Chat and Backspace buttons were removed from the nav in this fork (their code paths remain but are unreachable from the UI)
 - **New Entry**: Creates new text entry
-- **Theme Toggle**: 🌙/☀️ for dark/light mode
+- **Theme Picker**: 🌙/☀️ opens a dropdown of themes (`AppTheme.swift`): Light, Light Gray, Sepia, Dark Gray, Black. Each theme defines background, text, placeholder and nav colors; saved under `appTheme` (the legacy `colorScheme` key is still written for app-level light/dark)
 - **History**: 🕐 Shows/hides sidebar
 
 ## Video Recording Flow
@@ -867,7 +867,7 @@ let fileURL = documentsDirectory.appendingPathComponent(filename)
 
 ## Build Configuration
 
-Window minimum size: 550×600 (`.frame(minWidth: 550, minHeight: 600)` in ContentView).
+Window minimum size: 550×600 (`.frame(minWidth: 550, minHeight: 600)` in ContentView). The text editor always keeps 40px horizontal padding so narrow windows still have side margins.
 
 **CI build**: `.github/workflows/build-mac-app.yml` builds an ad-hoc-signed Freewrite.app on a GitHub macOS runner on every push and publishes the zip to the Releases page.
 
