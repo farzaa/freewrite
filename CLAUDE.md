@@ -74,6 +74,7 @@ freewrite/
 │   ├── VideoPlayerView.swift     # Video playback interface
 │   ├── FontPickerView.swift      # Installed-font dropdown + favorites
 │   ├── AppTheme.swift            # Color themes + theme dropdown
+│   ├── EditorChrome.swift        # Editor insets, edge fades, window drag strip
 │   └── freewrite.entitlements    # App permissions
 ├── CLAUDE.md                     # This file
 └── AGENTS.md                     # Duplicate of this file
@@ -868,6 +869,8 @@ let fileURL = documentsDirectory.appendingPathComponent(filename)
 ## Build Configuration
 
 Window minimum size: 550×600 (`.frame(minWidth: 550, minHeight: 600)` in ContentView). The text editor always keeps 40px horizontal padding so narrow windows still have side margins.
+
+**Editor edges** (`EditorChrome.swift`): the TextEditor ignores the safe area so text scrolls to the very top/bottom of the window. `TextEditorInsetConfigurator` finds the editor's NSScrollView and sets `contentInsets` (top 68, bottom 110) so text starts below the title bar and the caret stays above the bottom bar while typing. `EditorEdgeFades` draws theme-colored gradients at the top and bottom edges plus an invisible `WindowDragArea` strip (uses `performDrag`) so the window can still be dragged from the top. The bottom nav uses a gradient background instead of a solid bar.
 
 **CI build**: `.github/workflows/build-mac-app.yml` builds an ad-hoc-signed Freewrite.app on a GitHub macOS runner on every push and publishes the zip to the Releases page.
 

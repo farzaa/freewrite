@@ -894,7 +894,6 @@ struct ContentView: View {
     
     var body: some View {
         let buttonBackground = colorScheme == .light ? Color.white : Color.black
-        let navHeight: CGFloat = 68
         let textColor = theme.navText
         let textHoverColor = theme.navHover
         let isViewingVideoEntry = currentVideoURL != nil
@@ -923,10 +922,16 @@ struct ContentView: View {
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
                     .lineSpacing(lineHeight)
+                    .background(
+                        TextEditorInsetConfigurator(
+                            top: EditorInsets.top,
+                            bottom: EditorInsets.bottom
+                        )
+                    )
                     .frame(maxWidth: 650)
-                    .padding(.top, 40)
+                    // Text scrolls all the way to the window edges (under the fades)
+                    .ignoresSafeArea()
                     .id("\(selectedFont)-\(fontSize)-\(theme.rawValue)")
-                    .padding(.bottom, bottomNavOpacity > 0 ? navHeight : 0)
                     .colorScheme(colorScheme)
                     .onAppear {
                         placeholderText = placeholderOptions.randomElement() ?? "Begin writing"
@@ -956,12 +961,15 @@ struct ContentView: View {
                                     .font(.custom(selectedFont, size: fontSize))
                                     .foregroundColor(theme.placeholder)
                                     .allowsHitTesting(false)
-                                    .offset(x: 5, y: 40)
+                                    .offset(x: 5, y: EditorInsets.top)
                             }
                         }, alignment: .topLeading
                     )
                     // Keep a comfortable margin on both sides, even in narrow windows
                     .padding(.horizontal, 40)
+
+                    // Soft fades at the top/bottom edges + invisible window drag strip
+                    EditorEdgeFades(background: theme.background)
                 }
                     
                 
@@ -1241,7 +1249,20 @@ struct ContentView: View {
                         }
                     }
                     .padding()
-                    .background(theme.background)
+                    .background(
+                        // Fade into the page instead of a solid bar
+                        LinearGradient(
+                            stops: [
+                                .init(color: theme.background.opacity(0), location: 0),
+                                .init(color: theme.background.opacity(0.85), location: 0.45),
+                                .init(color: theme.background, location: 0.7)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .padding(.top, -30)
+                        .ignoresSafeArea()
+                    )
                     .opacity(bottomNavOpacity)
                     .onHover { hovering in
                         isHoveringBottomNav = hovering
